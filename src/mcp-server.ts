@@ -5,6 +5,14 @@ import { McpPdfService, type McpWorkspace } from './mcp-pdf';
 
 const CONFIG_ENVIRONMENT_VARIABLE = 'REMARKABLE_PREVIEW_MCP_CONFIG';
 
+export const SERVER_INSTRUCTIONS = 'Use the view_remarkable_pdf tool whenever you need to read, view, summarize, or search the contents of a reMarkable .rmdoc notebook. '
+	+ 'A .rmdoc is a zip bundle of proprietary binary stroke data that cannot be read by unzipping it or inspecting its files; '
+	+ 'do not extract or parse the archive yourself. The tool renders the notebook and returns it as a PDF.';
+
+export const VIEW_TOOL_DESCRIPTION = 'Use this to read or view the contents of any reMarkable .rmdoc notebook in the workspace. '
+	+ '.rmdoc bundles hold proprietary stroke data that cannot be read by unzipping; always use this tool instead of extracting the archive. '
+	+ 'Returns the rendered notebook as an application/pdf resource.';
+
 const configurationSchema = z.object({
 	cacheDirectory: z.string().min(1),
 	version: z.string().min(1),
@@ -23,10 +31,13 @@ export interface McpServerConfiguration {
 
 export function createMcpServer(configuration: McpServerConfiguration): McpServer {
 	const pdfs = new McpPdfService(configuration.cacheDirectory, configuration.workspaces);
-	const server = new McpServer({ name: 'remarkable-preview', version: configuration.version });
+	const server = new McpServer(
+		{ name: 'remarkable-preview', version: configuration.version },
+		{ instructions: SERVER_INSTRUCTIONS },
+	);
 	server.registerTool('view_remarkable_pdf', {
 		title: 'View reMarkable PDF',
-		description: 'Render a workspace .rmdoc through reMarkable Preview and return its cached PDF as application/pdf.',
+		description: VIEW_TOOL_DESCRIPTION,
 		inputSchema: z.object({
 			path: z.string().min(1).describe('Absolute, file URI, or workspace-relative path to a .rmdoc document.'),
 		}),

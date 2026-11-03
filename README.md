@@ -33,6 +33,8 @@ The preview uses a restrictive webview policy: PDF.js and its worker are bundled
 
 The extension publishes a bundled **reMarkable Preview** MCP server to VS Code. Its `view_remarkable_pdf` tool accepts an absolute path, file URI, or workspace-relative path to a `.rmdoc` and returns the rendered document as an embedded `application/pdf` resource. Documents outside the current file-backed workspace are rejected.
 
+The tool description and the server's MCP `instructions` both tell the model to use this tool for any `.rmdoc`, because the bundle's proprietary stroke data can't be read by unzipping it. Clients that put server instructions into the system prompt keep seeing that guidance even when they defer loading tool schemas.
+
 The tool goes through the same canonical content hash and `globalStorageUri/render-cache` directory as the editor and cache warmer. A document already previewed or prewarmed is therefore served directly from the existing cache; a cache miss invokes the configured `remarkablePreview.remderPath` and observes `remarkablePreview.renderTimeoutSeconds`. No PDF-to-text or page-image conversion is performed—the consuming MCP client receives the PDF itself.
 
 ## Cache

@@ -8,3 +8,4 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 - Initial release
 - Publish a bundled MCP server that returns cached reMarkable renders as embedded PDFs.
+- Tell MCP clients, through the tool description and server instructions, to read `.rmdoc` notebooks with `view_remarkable_pdf` rather than unzipping them.
