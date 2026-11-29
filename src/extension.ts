@@ -8,6 +8,7 @@ import { SourceFingerprintCache } from './fingerprint';
 import { REMARKABLE_MCP_PROVIDER_ID, RemarkableMcpServerDefinitionProvider } from './mcp-provider';
 import { RemarkableEditorProvider, REMARKABLE_EDITOR_VIEW_TYPE } from './remarkable-editor';
 import { RenderService } from './render-service';
+import { stopRunningRenderers } from './renderer';
 
 const OPEN_PREVIEW = 'remarkablePreview.openPreview';
 const OPEN_PREVIEW_TO_SIDE = 'remarkablePreview.openPreviewToSide';
@@ -101,4 +102,4 @@ function resolveSource(resource: vscode.Uri | undefined): vscode.Uri | undefined
 	return candidate && path.extname(candidate.path).toLowerCase() === '.rmdoc' ? candidate : undefined;
 }
 
-export function deactivate(): void {}
+export function deactivate(): void { stopRunningRenderers(); }

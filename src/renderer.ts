@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 
 const OUTPUT_LIMIT = 16 * 1024;
@@ -55,9 +55,22 @@ export async function renderSnapshot(executable: string, contents: Uint8Array, o
 	}
 }
 
+/** Process groups are POSIX-only; elsewhere a renderer can only be stopped as a single process. */
+const USE_PROCESS_GROUPS = process.platform !== 'win32';
+
+/** Kills every renderer still running, so none outlives the extension that started it. */
+const runningRenderers = new Set<() => void>();
+
+export function stopRunningRenderers(): void {
+	for (const stop of [...runningRenderers]) { stop(); }
+}
+
 async function spawnProcess(executable: string, args: readonly string[], timeoutMs?: number): Promise<ProcessResult> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(executable, [...args], { shell: false, windowsHide: true });
+		// Its own process group, so stopping it reaches what it started too: reMder-client
+		// is a script that runs ssh as a child, and an ssh left behind keeps the output
+		// pipes open after the script itself is gone.
+		const child = spawn(executable, [...args], { shell: false, windowsHide: true, detached: USE_PROCESS_GROUPS });
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
 		let stdoutLength = 0;
@@ -65,17 +78,32 @@ async function spawnProcess(executable: string, args: readonly string[], timeout
 		let expiry: ReturnType<typeof setTimeout> | undefined;
 		let escalation: ReturnType<typeof setTimeout> | undefined;
 		let expired = false;
+		let exited = false;
+		let settled = false;
 		const stopTimers = () => {
 			if (expiry) { clearTimeout(expiry); }
 			if (escalation) { clearTimeout(escalation); }
+		};
+		const kill = () => { signalRenderer(child, 'SIGKILL'); runningRenderers.delete(kill); };
+		runningRenderers.add(kill);
+		const rejectExpired = () => {
+			if (settled) { return; }
+			settled = true;
+			// Whatever survived the group signal may still hold the pipes, and "close"
+			// waits for every holder; the render is over either way.
+			child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
+			// Said as a timeout rather than as the signal it exited on, which would
+			// read as the renderer having crashed on its own.
+			reject(new RendererError(`${executable} did not finish within ${describeLimit(timeoutMs!)} and was stopped.`));
 		};
 		if (timeoutMs !== undefined && timeoutMs > 0) {
 			expiry = setTimeout(() => {
 				expired = true;
 				// Asked politely first, so a client that can still unwind gets to tell
 				// its renderer to stop rather than being severed from it.
-				child.kill('SIGTERM');
-				escalation = setTimeout(() => child.kill('SIGKILL'), TERMINATION_GRACE_MS);
+				signalRenderer(child, 'SIGTERM');
+				escalation = setTimeout(() => { kill(); rejectExpired(); }, TERMINATION_GRACE_MS);
+				if (exited) { rejectExpired(); }
 			}, timeoutMs);
 		}
 		child.stdout.on('data', (chunk: Buffer) => {
@@ -92,16 +120,26 @@ async function spawnProcess(executable: string, args: readonly string[], timeout
 		});
 		child.once('error', error => {
 			stopTimers();
+			runningRenderers.delete(kill);
+			if (settled) { return; }
+			settled = true;
 			reject(new RendererError(`Failed to start ${executable}: ${error.message}`));
 		});
+		child.once('exit', () => {
+			exited = true;
+			if (expired) { rejectExpired(); }
+		});
 		child.once('close', (exitCode, signal) => {
-			stopTimers();
 			if (expired) {
-				// Said as a timeout rather than as the signal it exited on, which would
-				// read as the renderer having crashed on its own.
-				reject(new RendererError(`${executable} did not finish within ${describeLimit(timeoutMs!)} and was stopped.`));
+				// The escalation still goes ahead: the pipes closing says nothing about a
+				// grandchild that shrugged off SIGTERM, only that it let go of them.
+				rejectExpired();
 				return;
 			}
+			stopTimers();
+			runningRenderers.delete(kill);
+			if (settled) { return; }
+			settled = true;
 			resolve({
 				exitCode,
 				signal,
@@ -110,6 +148,19 @@ async function spawnProcess(executable: string, args: readonly string[], timeout
 			});
 		});
 	});
+}
+
+function signalRenderer(child: ChildProcess, signal: NodeJS.Signals): void {
+	if (USE_PROCESS_GROUPS && child.pid !== undefined) {
+		try {
+			process.kill(-child.pid, signal);
+			return;
+		} catch (error) {
+			// The whole group is already gone.
+			if ((error as NodeJS.ErrnoException).code === 'ESRCH') { return; }
+		}
+	}
+	child.kill(signal);
 }
 
 function describeLimit(timeoutMs: number): string {

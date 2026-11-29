@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { McpPdfService, type McpWorkspace } from './mcp-pdf';
+import { stopRunningRenderers } from './renderer';
 
 const CONFIG_ENVIRONMENT_VARIABLE = 'REMARKABLE_PREVIEW_MCP_CONFIG';
 
@@ -70,9 +71,30 @@ export function readConfiguration(environment: NodeJS.ProcessEnv = process.env):
 	return configurationSchema.parse(JSON.parse(serialized));
 }
 
+/**
+ * Renderers run in their own process groups, so nothing takes them down with this
+ * process. Stopped on every way out: the client closing stdin (the transport closes,
+ * but a running render would keep the process alive until it timed out), a
+ * termination signal (which would otherwise end Node without running any of this),
+ * and an ordinary exit.
+ */
+function stopRenderersOnShutdown(): void {
+	process.stdin.once('end', stopRunningRenderers);
+	process.stdin.once('close', stopRunningRenderers);
+	process.once('exit', stopRunningRenderers);
+	for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+		process.once(signal, () => {
+			stopRunningRenderers();
+			// Raised again with the default disposition, so the exit status still reports it.
+			process.kill(process.pid, signal);
+		});
+	}
+}
+
 if (require.main === module) {
 	try {
 		const configuration = readConfiguration();
+		stopRenderersOnShutdown();
 		serveStdio(() => createMcpServer(configuration), {
 			onerror: error => console.error(`reMarkable Preview MCP: ${error.message}`),
 		});
