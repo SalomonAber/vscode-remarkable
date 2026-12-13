@@ -34,7 +34,6 @@ export class EditorController {
 
 	public begin(): number { return ++this.generation; }
 	public isCurrent(generation: number): boolean { return generation === this.generation; }
-	public get size(): number { return this.views.size; }
 	/**
 	 * Whether the views are sitting on the loading overlay with nothing behind it
 	 * yet. Overlays outlive the render that raised one — a refresh superseded

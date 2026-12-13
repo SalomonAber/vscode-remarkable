@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { renderTimeoutMs } from './configuration';
+import { rendererBackend } from './configuration';
 import { EditorController, EditorSink, isIncomingEditorMessage } from './editor-controller';
 import { SourceMetadata } from './fingerprint';
-import { CachedRenderResult, createRendererBackend, RenderService } from './render-service';
+import { appendLog, describeError } from './output';
+import { CachedRenderResult, RenderService } from './render-service';
 import { PreviewViewState, ViewStateStore } from './view-state';
 
 export const REMARKABLE_EDITOR_VIEW_TYPE = 'remarkablePreview.editor';
@@ -14,7 +15,8 @@ interface RemarkableDocument extends vscode.CustomDocument { readonly uri: vscod
 interface SourceState {
 	controller: EditorController;
 	panels: Set<vscode.WebviewPanel>;
-	watcher?: vscode.FileSystemWatcher;
+	/** Kept for as long as the source has views, including while the file is missing, so its return is seen. */
+	watcher: vscode.FileSystemWatcher;
 	timer?: ReturnType<typeof setTimeout>;
 	poller?: ReturnType<typeof setInterval>;
 	polling?: boolean;
@@ -33,7 +35,8 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 		private readonly renders: RenderService,
 		private readonly cacheDirectory: string,
 		private readonly output: vscode.OutputChannel,
-		private readonly cleanup: (protectedPaths: ReadonlySet<string>) => void,
+		/** Asked to run after each presented render; it protects `activePdfPaths()` itself. */
+		private readonly cleanup: () => void,
 	) {
 		this.viewStates = new ViewStateStore(context.workspaceState);
 	}
@@ -76,7 +79,7 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 		const disposeListener = panel.onDidDispose(() => {
 			unsubscribe(); messageListener.dispose(); viewStateListener.dispose(); disposeListener.dispose();
 			state.panels.delete(panel);
-			if (!state.controller.size) { this.stop(source); } else { this.syncPolling(source); }
+			if (!state.panels.size) { this.stop(source); } else { this.syncPolling(source); }
 		});
 		this.syncPolling(source);
 		if (presented) { return; }
@@ -85,7 +88,7 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 
 	public refresh(source: vscode.Uri, force = true): Promise<void> { return this.render(source, force); }
 	public async pdfFor(source: vscode.Uri): Promise<string> { return (await this.produce(source, false)).pdfPath; }
-	public isOpen(source: vscode.Uri): boolean { return (this.sources.get(source.toString())?.controller.size ?? 0) > 0; }
+	public isOpen(source: vscode.Uri): boolean { return (this.sources.get(source.toString())?.panels.size ?? 0) > 0; }
 	public activePdfPaths(): ReadonlySet<string> {
 		return new Set([...this.sources.values()].flatMap(state => state.presented ? [state.presented.pdfPath] : []));
 	}
@@ -96,12 +99,11 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 		const key = source.toString();
 		let state = this.sources.get(key);
 		if (!state) {
-			state = { controller: new EditorController(), panels: new Set() };
-			this.sources.set(key, state);
 			const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(source.fsPath)), path.basename(source.fsPath)));
 			const changed = () => this.schedule(source);
 			watcher.onDidChange(changed); watcher.onDidCreate(changed); watcher.onDidDelete(changed);
-			state.watcher = watcher;
+			state = { controller: new EditorController(), panels: new Set(), watcher };
+			this.sources.set(key, state);
 		}
 		return state;
 	}
@@ -156,12 +158,11 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 		const metadata = await vscode.workspace.fs.stat(source);
 		const state = this.sources.get(source.toString());
 		if (state) { state.metadata = metadata; state.missing = false; }
-		const executable = vscode.workspace.getConfiguration('remarkablePreview', source).get<string>('remderPath', 'reMder-client');
 		return this.renders.getOrRender({
 			source: source.toString(),
 			metadata,
 			read: async () => vscode.workspace.fs.readFile(source),
-			backend: createRendererBackend(executable, { timeoutMs: renderTimeoutMs(source) }),
+			backend: rendererBackend(source),
 			force,
 			log: message => this.log(message, source),
 		});
@@ -194,7 +195,7 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 			}
 			if (!state.controller.pdf(generation, pdfPath)) { this.log('stale render completed; preview not replaced', source); return; }
 			state.presented = { contentHash, pdfPath };
-			this.log('preview refreshed', source); this.cleanup(this.activePdfPaths());
+			this.log('preview refreshed', source); this.cleanup();
 		} catch (error) {
 			const message = describeError(error);
 			this.log(`renderer failed: ${message}`, source);
@@ -203,15 +204,14 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 			if (state.controller.error(generation, isFileNotFound(error) ? 'The source file is no longer available.' : message)) {
 				state.presented = undefined;
 			}
-			if (isFileNotFound(error)) {
-				this.renders.invalidate(source.toString());
-				state.watcher?.dispose(); state.watcher = undefined;
-			}
+			// The watcher stays: it is what notices the file coming back, even while
+			// no view is visible and polling is off.
+			if (isFileNotFound(error)) { this.renders.invalidate(source.toString()); }
 		}
 	}
 
-	private stop(source: vscode.Uri): void { const state = this.sources.get(source.toString()); if (!state) { return; } if (state.timer) { clearTimeout(state.timer); } if (state.poller) { clearInterval(state.poller); } state.watcher?.dispose(); this.sources.delete(source.toString()); }
-	private log(message: string, source?: vscode.Uri): void { this.output.appendLine(`${new Date().toISOString()} ${message}${source ? `: ${source.fsPath}` : ''}`); }
+	private stop(source: vscode.Uri): void { const state = this.sources.get(source.toString()); if (!state) { return; } if (state.timer) { clearTimeout(state.timer); } if (state.poller) { clearInterval(state.poller); } state.watcher.dispose(); this.sources.delete(source.toString()); }
+	private log(message: string, source?: vscode.Uri): void { appendLog(this.output, message, source); }
 	private html(webview: vscode.Webview, view?: PreviewViewState, pdfUri?: string): string {
 		const script = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'preview.js'));
 		const style = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'preview.css'));
@@ -224,6 +224,5 @@ export class RemarkableEditorProvider implements vscode.CustomReadonlyEditorProv
 	}
 }
 
-function describeError(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function isFileNotFound(error: unknown): boolean { return error instanceof vscode.FileSystemError && error.code === 'FileNotFound'; }
 function randomNonce(): string { return randomBytes(16).toString('hex'); }

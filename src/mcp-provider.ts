@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { renderTimeoutMs } from './configuration';
+import { remderPath, renderTimeoutMs } from './configuration';
 import type { McpServerConfiguration } from './mcp-server';
 
 export const REMARKABLE_MCP_PROVIDER_ID = 'remarkablePreview.renderedPdf';
@@ -22,7 +22,7 @@ export class RemarkableMcpServerDefinitionProvider implements vscode.McpServerDe
 			version: String(this.context.extension.packageJSON.version),
 			workspaces: folders.map(folder => ({
 				root: folder.uri.fsPath,
-				remderPath: vscode.workspace.getConfiguration('remarkablePreview', folder.uri).get<string>('remderPath', 'reMder-client'),
+				remderPath: remderPath(folder.uri),
 				renderTimeoutMs: renderTimeoutMs(folder.uri),
 			})),
 		};

@@ -3,9 +3,11 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { RenderCache } from './cache';
 import { WorkspaceCacheWarmer } from './cache-warmer';
+import { coalesce } from './coalesce';
 import { cacheMaxSizeBytes } from './configuration';
 import { SourceFingerprintCache } from './fingerprint';
 import { REMARKABLE_MCP_PROVIDER_ID, RemarkableMcpServerDefinitionProvider } from './mcp-provider';
+import { appendLog, describeError } from './output';
 import { RemarkableEditorProvider, REMARKABLE_EDITOR_VIEW_TYPE } from './remarkable-editor';
 import { RenderService } from './render-service';
 import { stopRunningRenderers } from './renderer';
@@ -21,10 +23,14 @@ export function activate(context: vscode.ExtensionContext): void {
 	const cache = new RenderCache(cacheDirectory);
 	const renders = new RenderService(cache, new SourceFingerprintCache());
 	const mcpProvider = new RemarkableMcpServerDefinitionProvider(context, cacheDirectory);
-	const provider = new RemarkableEditorProvider(context, renders, cacheDirectory, output,
-		protectedPaths => void cleanupCache(cache, protectedPaths, output));
-	const warmer = new WorkspaceCacheWarmer(renders, output,
-		() => void cleanupCache(cache, provider.activePdfPaths(), output));
+	// Asked for after every presented render and every warmed document, which a
+	// scan of an already-warm cache produces in quick succession; each run lists
+	// and stats the whole directory, so overlapping requests share one follow-up.
+	// What is protected is read as a run starts, so a follow-up sees the latest.
+	const cleanup = coalesce(() => cleanupCache(cache, provider.activePdfPaths(), output));
+	const requestCleanup = () => void cleanup();
+	const provider = new RemarkableEditorProvider(context, renders, cacheDirectory, output, requestCleanup);
+	const warmer = new WorkspaceCacheWarmer(renders, output, requestCleanup);
 	const open = async (resource: vscode.Uri | undefined, side: boolean) => {
 		const source = resolveSource(resource);
 		if (!source) { await vscode.window.showErrorMessage('Select or open a .rmdoc file first.'); return; }
@@ -47,7 +53,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				{ location: vscode.ProgressLocation.Notification, title: `Rendering ${path.basename(source.fsPath)}…` },
 				() => provider.pdfFor(source));
 		} catch (error) {
-			await vscode.window.showErrorMessage(`reMarkable Preview could not render the document: ${error instanceof Error ? error.message : String(error)}`);
+			await vscode.window.showErrorMessage(`reMarkable Preview could not render the document: ${describeError(error)}`);
 			return;
 		}
 		const target = await vscode.window.showSaveDialog({
@@ -59,10 +65,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		try {
 			await vscode.workspace.fs.copy(vscode.Uri.file(pdfPath), target, { overwrite: true });
 		} catch (error) {
-			await vscode.window.showErrorMessage(`reMarkable Preview could not write the PDF: ${error instanceof Error ? error.message : String(error)}`);
+			await vscode.window.showErrorMessage(`reMarkable Preview could not write the PDF: ${describeError(error)}`);
 			return;
 		}
-		output.appendLine(`${new Date().toISOString()} exported PDF to ${target.fsPath}: ${source.fsPath}`);
+		appendLog(output, `exported PDF to ${target.fsPath}`, source);
 		const action = await vscode.window.showInformationMessage(`Exported ${path.basename(target.path)}.`, 'Open');
 		if (action) { await vscode.commands.executeCommand('vscode.open', target); }
 	};
@@ -81,13 +87,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => mcpProvider.refresh()),
 	);
-	void cleanupCache(cache, provider.activePdfPaths(), output);
+	requestCleanup();
 	void warmer.scan();
 }
 
 async function cleanupCache(cache: RenderCache, protectedPaths: ReadonlySet<string>, output: vscode.OutputChannel): Promise<void> {
 	const removed = await cache.cleanup(cacheMaxSizeBytes(), protectedPaths);
-	if (removed.length) { output.appendLine(`${new Date().toISOString()} cache cleanup removed ${removed.length} unused PDF(s)`); }
+	if (removed.length) { appendLog(output, `cache cleanup removed ${removed.length} unused PDF(s)`); }
 }
 
 function getCacheDirectory(context: vscode.ExtensionContext): string {

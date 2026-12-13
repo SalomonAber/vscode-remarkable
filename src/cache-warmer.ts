@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
-import { renderTimeoutMs } from './configuration';
-import { createRendererBackend, RenderService } from './render-service';
+import { rendererBackend } from './configuration';
+import { appendLog, describeError } from './output';
+import { RenderService } from './render-service';
 
 const CHANGE_DEBOUNCE_MS = 500;
 
@@ -80,15 +81,11 @@ export class WorkspaceCacheWarmer implements vscode.Disposable {
 				if (!this.isEnabled(source)) { continue; }
 				try {
 					const metadata = await vscode.workspace.fs.stat(source);
-					const configuration = vscode.workspace.getConfiguration('remarkablePreview', source);
-					const foregroundExecutable = configuration.get<string>('remderPath', 'reMder-client');
-					const backgroundExecutable = configuration.get<string>('backgroundRemderPath', '').trim() || foregroundExecutable;
-					const backend = createRendererBackend(backgroundExecutable, { timeoutMs: renderTimeoutMs(source) });
 					await this.renders.getOrRender({
 						source: key,
 						metadata,
 						read: async () => vscode.workspace.fs.readFile(source),
-						backend,
+						backend: rendererBackend(source, 'background'),
 						log: message => this.log(`background ${message}`, source),
 					});
 					this.log('background cache ready', source);
@@ -107,8 +104,6 @@ export class WorkspaceCacheWarmer implements vscode.Disposable {
 	}
 
 	private log(message: string, source?: vscode.Uri): void {
-		this.output.appendLine(`${new Date().toISOString()} ${message}${source ? `: ${source.fsPath}` : ''}`);
+		appendLog(this.output, message, source);
 	}
 }
-
-function describeError(error: unknown): string { return error instanceof Error ? error.message : String(error); }
