@@ -23,10 +23,15 @@ export class SourceFingerprintCache {
 			return { ...previous, reused: true };
 		}
 		const contents = await read();
-		const contentHash = hashContents(contents);
-		const fingerprint = { ...metadata, contentHash };
-		this.fingerprints.set(uri, fingerprint);
+		const fingerprint = this.remember(uri, metadata, hashContents(contents));
 		return { ...fingerprint, reused: false, contents };
+	}
+
+	/** Record a hash worked out elsewhere, such as by checking up on a reused fingerprint. */
+	public remember(uri: string, metadata: SourceMetadata, contentHash: string): SourceFingerprint {
+		const fingerprint = { size: metadata.size, mtime: metadata.mtime, contentHash };
+		this.fingerprints.set(uri, fingerprint);
+		return fingerprint;
 	}
 
 	public forget(uri: string): void {

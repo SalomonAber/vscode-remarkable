@@ -201,6 +201,43 @@ test('a render reads the source once, however the content hash was arrived at', 
 	}
 });
 
+test('a fingerprint found wrong on rereading is corrected rather than doubted on every open', async () => {
+	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'remarkable-render-service-corrected-'));
+	try {
+		let renders = 0;
+		const service = new RenderService(
+			new RenderCache(directory),
+			new SourceFingerprintCache(),
+			async (_executable, _contents, outputPath) => { renders += 1; await fs.writeFile(outputPath, '%PDF'); },
+		);
+		let contents = Buffer.from('first');
+		let reads = 0;
+		const open = () => service.getOrRender({
+			source: 'file:///workspace/note.rmdoc',
+			metadata: { size: 5, mtime: 100 },
+			read: async () => { reads += 1; return contents; },
+			backend: createRendererBackend('reMder-client'),
+		});
+
+		const first = await open();
+		// Rewritten at the same size within one mtime tick, with no watcher event to
+		// invalidate it, and the old render evicted: the remembered hash is now wrong,
+		// and the reread behind the cache miss is what finds that out.
+		contents = Buffer.from('other');
+		await fs.rm(first.pdfPath, { force: true });
+		const second = await open();
+		assert.notEqual(second.contentHash, first.contentHash);
+		// The corrected hash is a hit, so this open reads nothing.
+		const third = await open();
+
+		assert.equal(third.contentHash, second.contentHash);
+		assert.equal(reads, 2);
+		assert.equal(renders, 2);
+	} finally {
+		await fs.rm(directory, { recursive: true, force: true });
+	}
+});
+
 test('different client commands targeting one renderer instance are serialized', async () => {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'remarkable-render-service-serial-'));
 	let releaseFirst = () => {};

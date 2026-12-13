@@ -64,10 +64,12 @@ export class RenderService {
 		// A reused fingerprint says only that the file has not moved, which is a
 		// guess about its contents; before rendering on the strength of that guess,
 		// reread and rehash. A fingerprint just computed already describes these
-		// exact bytes, so rehashing them would only repeat the work.
+		// exact bytes, so rehashing them would only repeat the work. Whatever the
+		// check finds is remembered, so a guess that proved wrong is not made again.
 		if (!cached && fingerprint.reused) {
 			sourceContents = await read();
 			contentHash = hashContents(sourceContents);
+			this.fingerprints.remember(source, metadata, contentHash);
 			key = calculateCacheKeyForContentHash(contentHash);
 			cached = await this.cache.hasValidEntry(key);
 		}
