@@ -29,12 +29,51 @@ test('cache path is confined to the cache directory', async () => {
 test('successful render is promoted atomically into the cache', async () => {
 	await withCache(async (cache, directory) => {
 		const key = 'b'.repeat(64);
+		let scratch = '';
 		const result = await cache.getOrRender(key, async temporaryPath => {
-			assert.equal(temporaryPath, `${getCachePath(directory, key)}.tmp`);
+			scratch = temporaryPath;
+			assert.equal(path.dirname(temporaryPath), directory);
+			assert.match(path.basename(temporaryPath), new RegExp(`^${key}\\.pdf\\.[a-f0-9]+\\.tmp$`));
 			await fs.writeFile(temporaryPath, '%PDF-rendered');
 		});
 		assert.equal(await fs.readFile(result, 'utf8'), '%PDF-rendered');
-		await assert.rejects(fs.stat(`${result}.tmp`));
+		await assert.rejects(fs.stat(scratch));
+		assert.deepEqual(await fs.readdir(directory), [path.basename(result)]);
+	});
+});
+
+test('renders of one key in separate processes do not share scratch', async () => {
+	await withCache(async (cache, directory) => {
+		// `inFlight` cannot see across processes: the MCP server, or another window on
+		// the same cache directory, can be rendering the same document at the same
+		// time. Neither may clear or claim the other's partial output.
+		const peerProcess = new RenderCache(directory);
+		const key = 'b'.repeat(64);
+		let announced: (() => void) | undefined;
+		let release: (() => void) | undefined;
+		const peerWritingScratch = new Promise<void>(resolve => { announced = resolve; });
+		const blocked = new Promise<void>(resolve => { release = resolve; });
+		const scratch: string[] = [];
+		const slow = peerProcess.getOrRender(key, async temporaryPath => {
+			scratch.push(temporaryPath);
+			const handle = await fs.open(temporaryPath, 'w');
+			await handle.write('%PDF-peer-page-1');
+			announced?.();
+			await blocked;
+			await handle.write('%PDF-peer-page-2');
+			await handle.close();
+		});
+		await peerWritingScratch;
+		const fast = await cache.getOrRender(key, async temporaryPath => {
+			scratch.push(temporaryPath);
+			await fs.writeFile(temporaryPath, '%PDF-here');
+		});
+		release?.();
+
+		assert.notEqual(scratch[0], scratch[1]);
+		assert.equal(await slow, fast);
+		assert.equal(await fs.readFile(fast, 'utf8'), '%PDF-peer-page-1%PDF-peer-page-2');
+		assert.deepEqual(await fs.readdir(directory), [path.basename(fast)]);
 	});
 });
 
@@ -62,8 +101,7 @@ test('failed render leaves no valid cache entry', async () => {
 			await fs.writeFile(temporaryPath, 'partial');
 			throw new Error('render failed');
 		}), /render failed/);
-		await assert.rejects(fs.stat(getCachePath(directory, key)));
-		await assert.rejects(fs.stat(`${getCachePath(directory, key)}.tmp`));
+		assert.deepEqual(await fs.readdir(directory), []);
 	});
 });
 
@@ -135,19 +173,20 @@ test('serving an entry from the cache moves it to the back of the eviction queue
 test('cache cleanup clears scratch left behind by a killed render', async () => {
 	await withCache(async (cache, directory) => {
 		const abandoned = getCachePath(directory, '8'.repeat(64));
-		await fs.writeFile(`${abandoned}.tmp`, '%PDF-partial');
-		await fs.writeFile(`${abandoned}.tmp.input.rmdoc`, 'PK-source-snapshot');
+		// Per-render scratch, and the shared name an earlier version used.
+		const scratch = [
+			`${abandoned}.0123abcd.tmp`, `${abandoned}.0123abcd.tmp.input.rmdoc`,
+			`${abandoned}.tmp`, `${abandoned}.tmp.input.rmdoc`,
+		];
 		const stranded = new Date(Date.now() - 3 * 60 * 60 * 1_000);
-		await fs.utimes(`${abandoned}.tmp`, stranded, stranded);
-		await fs.utimes(`${abandoned}.tmp.input.rmdoc`, stranded, stranded);
+		for (const file of scratch) {
+			await fs.writeFile(file, 'partial');
+			await fs.utimes(file, stranded, stranded);
+		}
 
 		// Nothing is over the cap, so only the rubble should go.
-		assert.deepEqual(
-			(await cache.cleanup(1024 * 1024)).sort(),
-			[`${abandoned}.tmp`, `${abandoned}.tmp.input.rmdoc`].sort(),
-		);
-		await assert.rejects(fs.stat(`${abandoned}.tmp`));
-		await assert.rejects(fs.stat(`${abandoned}.tmp.input.rmdoc`));
+		assert.deepEqual((await cache.cleanup(1024 * 1024)).sort(), [...scratch].sort());
+		assert.deepEqual(await fs.readdir(directory), []);
 	});
 });
 
@@ -207,16 +246,17 @@ test('a forced refresh during a render does not settle for that render', async (
 });
 
 test('cache cleanup leaves the scratch of a render still in flight alone', async () => {
-	await withCache(async (cache, directory) => {
+	await withCache(async cache => {
 		const key = '9'.repeat(64);
 		let release: (() => void) | undefined;
 		let reportScratch: (() => void) | undefined;
+		let scratch = '';
 		const blocked = new Promise<void>(resolve => { release = resolve; });
-		// The cache opens the directory and clears any previous scratch before it
-		// calls the renderer, so the scratch has to announce itself rather than be
-		// waited for by a turn of the event loop.
+		// The cache opens the directory before it calls the renderer, so the scratch
+		// has to announce itself rather than be waited for by a turn of the event loop.
 		const scratchWritten = new Promise<void>(resolve => { reportScratch = resolve; });
 		const inFlight = cache.getOrRender(key, async temporaryPath => {
+			scratch = temporaryPath;
 			await fs.writeFile(temporaryPath, '%PDF-partial');
 			await fs.writeFile(`${temporaryPath}.input.rmdoc`, 'PK-source-snapshot');
 			reportScratch?.();
@@ -226,8 +266,8 @@ test('cache cleanup leaves the scratch of a render still in flight alone', async
 		await scratchWritten;
 
 		assert.deepEqual(await cache.cleanup(1024 * 1024), []);
-		await fs.stat(`${getCachePath(directory, key)}.tmp`);
-		await fs.stat(`${getCachePath(directory, key)}.tmp.input.rmdoc`);
+		await fs.stat(scratch);
+		await fs.stat(`${scratch}.input.rmdoc`);
 		release?.();
 		assert.equal(await fs.readFile(await inFlight, 'utf8'), '%PDF-complete');
 	});

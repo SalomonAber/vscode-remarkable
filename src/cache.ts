@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -22,9 +22,13 @@ const CACHE_KEY_SCHEME = 'rmdoc-render-v3';
 
 /**
  * Scratch a render writes beside its final path: the partial PDF, and the
- * snapshot of the source handed to the renderer.
+ * snapshot of the source handed to the renderer. Each render names its own,
+ * because `inFlight` only deduplicates within one process: the MCP server, or
+ * another window sharing this directory, may be rendering the same key, and a
+ * shared name let each delete the other's partial output and input snapshot.
+ * The bare `KEY.pdf.tmp` an earlier version wrote is still recognised as rubble.
  */
-const SCRATCH_PATTERN = /^([a-f0-9]{64})\.pdf\.tmp(\.input\.rmdoc)?$/;
+const SCRATCH_PATTERN = /^([a-f0-9]{64})\.pdf(?:\.[a-f0-9]+)?\.tmp(\.input\.rmdoc)?$/;
 
 /**
  * How long scratch must sit untouched before cleanup treats it as rubble.
@@ -148,13 +152,12 @@ export class RenderCache {
 
 	private async render(cacheKey: string, render: RenderOperation, force: boolean): Promise<string> {
 		const finalPath = getCachePath(this.cacheDirectory, cacheKey);
-		const temporaryPath = `${finalPath}.tmp`;
+		const temporaryPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`;
 		await fs.mkdir(this.cacheDirectory, { recursive: true });
 		if (!force && await isValidCacheEntry(finalPath)) {
 			await markUsed(finalPath);
 			return finalPath;
 		}
-		await fs.rm(temporaryPath, { force: true });
 		try {
 			await render(temporaryPath);
 			if (!await isValidCacheEntry(temporaryPath)) {
