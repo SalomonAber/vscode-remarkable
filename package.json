@@ -130,7 +130,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Path or command name for a reMder-client connected to a separate renderer instance for background cache warming. Leave empty to share the foreground renderer safely."
+          "description": "Path or command name for a reMder-client connected to a separate renderer instance for background cache warming. Leave empty to share the foreground renderer safely; another path to the foreground client counts as a separate instance and renders alongside it."
         },
         "remarkablePreview.renderTimeoutSeconds": {
           "type": "number",

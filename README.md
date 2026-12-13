@@ -50,7 +50,7 @@ Unused cache files are cleaned conservatively after activation and successful re
 ## Configuration
 
 - `remarkablePreview.remderPath` — command or absolute path for `reMder-client` (machine scope).
-- `remarkablePreview.backgroundRemderPath` — optional client connected to a separate reMder instance for background cache warming. The separate instance must use isolated VM state and ports; when unset, background and foreground rendering share the primary instance serially.
+- `remarkablePreview.backgroundRemderPath` — optional client connected to a separate reMder instance for background cache warming. The separate instance must use isolated VM state and ports; when unset, background and foreground rendering share the primary instance serially. Renders are queued by command string, so a different path to the primary instance's client (an absolute path, a symlink) is not "unset": it would run a background render against that instance alongside a foreground one.
 - `remarkablePreview.renderTimeoutSeconds` — how long one `reMder-client` run may take before it is stopped; default `300`, clamped to 10–3600.
 - `remarkablePreview.autoRefresh` — refresh active previews after source changes; default `true`.
 - `remarkablePreview.prewarmCache` — cache workspace previews in the background; default `true`.
@@ -65,6 +65,8 @@ This extension uses `CustomReadonlyEditorProvider` and the `customEditors` contr
 The extension declares `extensionKind: ["workspace"]`, so its child process, source path, and extension storage all live together on the local or remote workspace host. It does not implement synchronization, remote filesystems, authentication, `.rm` parsing, or PDF rendering.
 
 ## Development
+
+[docs/architecture.md](docs/architecture.md) diagrams every runtime process — activation, preview rendering and refresh, the render pipeline and cache, background warming, cleanup, and the MCP server.
 
 Enter the Nix development shell to make Node.js, npm, `reMder-client`, and `reMder-server` available:
 
