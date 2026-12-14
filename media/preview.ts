@@ -76,8 +76,9 @@ async function start(): Promise<void> {
 		externalLinkRel: 'noopener noreferrer nofollow',
 	});
 	const findController = new PDFFindController({ eventBus, linkService });
+	const container = document.getElementById('viewerContainer') as HTMLDivElement;
 	const viewer = new PDFViewer({
-		container: document.getElementById('viewerContainer') as HTMLDivElement,
+		container,
 		viewer: document.getElementById('viewer') as HTMLDivElement,
 		eventBus,
 		linkService,
@@ -99,7 +100,11 @@ async function start(): Promise<void> {
 	});
 	linkService.setViewer(viewer);
 
-	eventBus.on('pagesinit', () => {
+	const hasSize = (): boolean => container.clientWidth > 0 && container.clientHeight > 0;
+	/** Pages are in but the container had no size to fit or position them against. */
+	let awaitingSize = false;
+	const present = (): void => {
+		awaitingSize = false;
 		viewer.currentScaleValue = view?.scale || defaultScale;
 		if (view) {
 			// The destination shape pdf.js uses itself to restore a remembered position.
@@ -107,7 +112,23 @@ async function start(): Promise<void> {
 		}
 		pagesReady = true;
 		status.classList.add('hidden');
-	});
+	};
+
+	// A tab restored with the window loads before VS Code lays it out, so its
+	// pages can arrive while the container is still 0×0: the fit fails, and the
+	// viewer — which leaves watching its container's size to the embedder — never
+	// draws a page once space does appear. Fitting and positioning wait for a size.
+	eventBus.on('pagesinit', () => { if (hasSize()) { present(); } else { awaitingSize = true; } });
+
+	new ResizeObserver(() => {
+		if (!hasSize()) { return; }
+		if (awaitingSize) { present(); return; }
+		if (!pagesReady) { return; }
+		// Refit modes like `page-width` to the new size, as pdf.js's own app does,
+		// and draw whatever pages the resize has brought into view.
+		viewer.currentScaleValue = viewer.currentScaleValue;
+		viewer.update();
+	}).observe(container);
 
 	eventBus.on('updateviewarea', ({ location }: { location?: { pageNumber: number; top: number; left: number } }) => {
 		// Loading and failure states reset the view area; the remembered position
@@ -135,6 +156,7 @@ async function start(): Promise<void> {
 		const previous = loaded;
 		loaded = undefined;
 		pagesReady = false;
+		awaitingSize = false;
 		// The typings insist on a document; pdf.js takes null as the teardown.
 		(viewer as { setDocument(pdfDocument: PDFDocumentProxy | null): void }).setDocument(null);
 		linkService.setDocument(null);
@@ -162,6 +184,8 @@ async function start(): Promise<void> {
 	};
 
 	deliver = message => {
+		// Whatever screen this puts up stays up until the next PDF, not the next resize.
+		if (message.type === 'loading' || message.type === 'error') { awaitingSize = false; }
 		if (message.type === 'loading') { showStatus(text('p', 'Loading reMarkable preview…')); }
 		if (message.type === 'error') { showError(message.message || 'Unknown rendering error'); }
 		if (message.type === 'pdf' && typeof message.uri === 'string') { showPdf(message.uri); }

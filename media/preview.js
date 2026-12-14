@@ -35005,8 +35005,9 @@
       externalLinkRel: "noopener noreferrer nofollow"
     });
     const findController = new PDFFindController2({ eventBus, linkService });
+    const container = document.getElementById("viewerContainer");
     const viewer = new PDFViewer2({
-      container: document.getElementById("viewerContainer"),
+      container,
       viewer: document.getElementById("viewer"),
       eventBus,
       linkService,
@@ -35027,14 +35028,38 @@
       }
     });
     linkService.setViewer(viewer);
-    eventBus.on("pagesinit", () => {
+    const hasSize = () => container.clientWidth > 0 && container.clientHeight > 0;
+    let awaitingSize = false;
+    const present = () => {
+      awaitingSize = false;
       viewer.currentScaleValue = view?.scale || defaultScale;
       if (view) {
         viewer.scrollPageIntoView({ pageNumber: view.page, destArray: [null, { name: "XYZ" }, view.left, view.top, null] });
       }
       pagesReady = true;
       status.classList.add("hidden");
+    };
+    eventBus.on("pagesinit", () => {
+      if (hasSize()) {
+        present();
+      } else {
+        awaitingSize = true;
+      }
     });
+    new ResizeObserver(() => {
+      if (!hasSize()) {
+        return;
+      }
+      if (awaitingSize) {
+        present();
+        return;
+      }
+      if (!pagesReady) {
+        return;
+      }
+      viewer.currentScaleValue = viewer.currentScaleValue;
+      viewer.update();
+    }).observe(container);
     eventBus.on("updateviewarea", ({ location }) => {
       if (!pagesReady || !location) {
         return;
@@ -35053,6 +35078,7 @@
       const previous = loaded;
       loaded = void 0;
       pagesReady = false;
+      awaitingSize = false;
       viewer.setDocument(null);
       linkService.setDocument(null);
       await previous?.destroy();
@@ -35083,6 +35109,9 @@
       loads = loads.catch(() => void 0).then(() => load(uri, generation));
     };
     deliver = (message) => {
+      if (message.type === "loading" || message.type === "error") {
+        awaitingSize = false;
+      }
       if (message.type === "loading") {
         showStatus(text("p", "Loading reMarkable preview\u2026"));
       }

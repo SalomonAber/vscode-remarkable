@@ -524,7 +524,9 @@ sequenceDiagram
 ```
 
 On the next open, the stored state is injected into the HTML and applied on
-`pagesinit`. A `retainContextWhenHidden` tab keeps its live scroll position
+`pagesinit` — or, for a tab restored with the window whose container is still
+0×0 at that point, once a `ResizeObserver` first sees it with a size. The same
+observer refits `page-width` and redraws on every later resize. A `retainContextWhenHidden` tab keeps its live scroll position
 anyway. Persistence covers closed tabs and restarts.
 
 ---
