@@ -4,6 +4,10 @@
   "displayName": "reMarkable Preview",
   "description": "Preview local reMarkable documents as cached PDFs rendered by reMder.",
   "version": "0.0.1",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SalomonAber/vscode-remarkable"
+  },
   "extensionKind": [
     "workspace"
   ],

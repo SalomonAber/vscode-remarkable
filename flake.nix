@@ -29,7 +29,7 @@
             nativeBuildInputs = [ pkgs.vsce ];
             buildPhase = ''
               runHook preBuild
-              echo y | vsce package --no-dependencies --allow-missing-repository
+              echo y | vsce package --no-dependencies
               runHook postBuild
             '';
             installPhase = ''
